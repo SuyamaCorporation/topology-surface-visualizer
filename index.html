@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>トポロジー 曲面 ビジュアライザー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0a0a1a; }
+  canvas { cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  input[type=range] { accent-color: #818cf8; }
+</style>
+</head>
+<body class="min-h-screen text-gray-100 flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold mt-4 mb-2 text-indigo-300">トポロジー 曲面 ビジュアライザー</h1>
+<p class="text-sm text-gray-400 mb-4">メビウスの帯 / トーラス / クラインボトルを3D投影で描画</p>
+
+<div class="flex flex-wrap gap-3 justify-center mb-4">
+  <button id="btn-mobius" onclick="setSurface('mobius')" class="px-4 py-2 rounded bg-indigo-700 hover:bg-indigo-500 font-semibold transition" aria-pressed="true">メビウスの帯</button>
+  <button id="btn-torus" onclick="setSurface('torus')" class="px-4 py-2 rounded bg-gray-700 hover:bg-indigo-500 font-semibold transition" aria-pressed="false">トーラス</button>
+  <button id="btn-klein" onclick="setSurface('klein')" class="px-4 py-2 rounded bg-gray-700 hover:bg-indigo-500 font-semibold transition" aria-pressed="false">クラインボトル</button>
+  <button id="btn-mode" onclick="toggleMode()" class="px-4 py-2 rounded bg-purple-700 hover:bg-purple-500 font-semibold transition">ワイヤーフレーム</button>
+</div>
+
+<canvas id="canvas" width="700" height="520" aria-label="トポロジー曲面の3D描画" role="img"
+  class="rounded-xl border border-indigo-900 shadow-2xl max-w-full"></canvas>
+
+<div class="flex flex-wrap gap-6 justify-center mt-4 max-w-2xl w-full">
+  <div class="flex flex-col gap-1 min-w-36">
+    <label for="sl-segments" class="text-xs text-gray-400">分割数: <span id="seg-val">40</span></label>
+    <input type="range" id="sl-segments" min="10" max="80" value="40" oninput="updateSegments(this.value)" aria-label="分割数">
+  </div>
+  <div class="flex flex-col gap-1 min-w-36">
+    <label for="sl-speed" class="text-xs text-gray-400">回転速度: <span id="spd-val">1.0</span></label>
+    <input type="range" id="sl-speed" min="0" max="30" value="10" oninput="updateSpeed(this.value)" aria-label="回転速度">
+  </div>
+  <div class="flex flex-col gap-1 min-w-36">
+    <label for="sl-scale" class="text-xs text-gray-400">スケール: <span id="scl-val">1.0</span></label>
+    <input type="range" id="sl-scale" min="5" max="30" value="14" oninput="updateScale(this.value)" aria-label="スケール">
+  </div>
+</div>
+<p class="text-xs text-gray-500 mt-3">マウスドラッグで手動回転</p>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let surface = 'mobius';
+let mode = 'wireframe'; // wireframe / shading
+let segments = 40;
+let speed = 1.0;
+let scale = 14;
+let rotX = 0.4, rotY = 0.6, rotZ = 0;
+let autoRotY = true;
+let dragging = false, lastMX = 0, lastMY = 0;
+let animId;
+
+// Mouse drag
+canvas.addEventListener('mousedown', e => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; });
+canvas.addEventListener('mouseup', () => { dragging = false; });
+canvas.addEventListener('mouseleave', () => { dragging = false; });
+canvas.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastMX;
+  const dy = e.clientY - lastMY;
+  rotY += dx * 0.01;
+  rotX += dy * 0.01;
+  lastMX = e.clientX; lastMY = e.clientY;
+});
+canvas.addEventListener('touchstart', e => { dragging = true; lastMX = e.touches[0].clientX; lastMY = e.touches[0].clientY; e.preventDefault(); }, {passive:false});
+canvas.addEventListener('touchend', () => { dragging = false; });
+canvas.addEventListener('touchmove', e => {
+  if (!dragging) return;
+  const dx = e.touches[0].clientX - lastMX;
+  const dy = e.touches[0].clientY - lastMY;
+  rotY += dx * 0.01;
+  rotX += dy * 0.01;
+  lastMX = e.touches[0].clientX; lastMY = e.touches[0].clientY;
+  e.preventDefault();
+}, {passive:false});
+
+function setSurface(s) {
+  surface = s;
+  ['mobius','torus','klein'].forEach(n => {
+    const b = document.getElementById('btn-'+n);
+    b.classList.toggle('bg-indigo-700', n===s);
+    b.classList.toggle('bg-gray-700', n!==s);
+    b.setAttribute('aria-pressed', n===s ? 'true' : 'false');
+  });
+}
+
+function toggleMode() {
+  mode = mode === 'wireframe' ? 'shading' : 'wireframe';
+  document.getElementById('btn-mode').textContent = mode === 'wireframe' ? 'ワイヤーフレーム' : 'シェーディング';
+}
+
+function updateSegments(v) { segments = parseInt(v); document.getElementById('seg-val').textContent = v; }
+function updateSpeed(v) { speed = v/10; document.getElementById('spd-val').textContent = speed.toFixed(1); }
+function updateScale(v) { scale = parseFloat(v); document.getElementById('scl-val').textContent = (v/14).toFixed(1); }
+
+// Parametric surfaces
+function getMobius(u, v) {
+  // u: [0, 2pi], v: [-1, 1]
+  const r = 3;
+  const x = (r + v/2 * Math.cos(u/2)) * Math.cos(u);
+  const y = (r + v/2 * Math.cos(u/2)) * Math.sin(u);
+  const z = v/2 * Math.sin(u/2);
+  return [x, y, z];
+}
+
+function getTorus(u, v) {
+  // u,v: [0, 2pi]
+  const R = 3, r = 1.2;
+  const x = (R + r * Math.cos(v)) * Math.cos(u);
+  const y = (R + r * Math.cos(v)) * Math.sin(u);
+  const z = r * Math.sin(v);
+  return [x, y, z];
+}
+
+function getKlein(u, v) {
+  // u: [0, 2pi], v: [0, 2pi] — figure-8 immersion
+  const a = 2.5;
+  let x, y, z;
+  if (u < Math.PI) {
+    x = a * (1 - Math.cos(u)/2) * Math.cos(u) * Math.cos(v);
+    y = a * (1 - Math.cos(u)/2) * Math.cos(u) * Math.sin(v);
+    z = -a * Math.sin(u) - a * (1 - Math.cos(u)/2) * Math.sin(u) * Math.cos(v);
+  } else {
+    x = a * (1 - Math.cos(u)/2) * Math.cos(u) * Math.cos(v);
+    y = a * (1 - Math.cos(u)/2) * Math.cos(u) * Math.sin(v);
+    z = -a * Math.sin(u) + a * (1 - Math.cos(u)/2) * Math.sin(u) * Math.cos(v);
+  }
+  // Simplified Klein bottle
+  const cu = Math.cos(u), su = Math.sin(u), cv = Math.cos(v), sv = Math.sin(v);
+  if (u >= 0 && u < Math.PI) {
+    return [3 * cu * (1 + su) + (-2) * (1 - cu/2) * cv,
+            8 * su,
+            (-2) * (1 - cu/2) * sv];
+  } else {
+    return [3 * cu * (1 + su) + 2 * (1 - cu/2) * Math.cos(v + Math.PI),
+            8 * su,
+            (-2) * (1 - cu/2) * sv];
+  }
+}
+
+function getPoint(u, v) {
+  if (surface === 'mobius') return getMobius(u, v);
+  if (surface === 'torus') return getTorus(u, v);
+  return getKlein(u, v);
+}
+
+function rotate3D(p, rx, ry) {
+  let [x, y, z] = p;
+  // Rotate X
+  let y2 = y * Math.cos(rx) - z * Math.sin(rx);
+  let z2 = y * Math.sin(rx) + z * Math.cos(rx);
+  // Rotate Y
+  let x3 = x * Math.cos(ry) + z2 * Math.sin(ry);
+  let z3 = -x * Math.sin(ry) + z2 * Math.cos(ry);
+  return [x3, y2, z3];
+}
+
+function project(p) {
+  const fov = 350;
+  const dist = 14;
+  const z = p[2] + dist;
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  return [cx + fov * p[0] * scale / 14 / z, cy - fov * p[1] * scale / 14 / z, z];
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const Nu = segments, Nv = segments;
+  let uRange, vRange;
+  if (surface === 'mobius') {
+    uRange = [0, 2 * Math.PI];
+    vRange = [-1, 1];
+  } else {
+    uRange = [0, 2 * Math.PI];
+    vRange = [0, 2 * Math.PI];
+  }
+
+  // Collect quads with depth for painter's algo
+  const quads = [];
+  for (let i = 0; i < Nu; i++) {
+    for (let j = 0; j < Nv; j++) {
+      const u0 = uRange[0] + (uRange[1]-uRange[0]) * i / Nu;
+      const u1 = uRange[0] + (uRange[1]-uRange[0]) * (i+1) / Nu;
+      const v0 = vRange[0] + (vRange[1]-vRange[0]) * j / Nv;
+      const v1 = vRange[0] + (vRange[1]-vRange[0]) * (j+1) / Nv;
+
+      const p00 = rotate3D(getPoint(u0, v0), rotX, rotY);
+      const p10 = rotate3D(getPoint(u1, v0), rotX, rotY);
+      const p11 = rotate3D(getPoint(u1, v1), rotX, rotY);
+      const p01 = rotate3D(getPoint(u0, v1), rotX, rotY);
+
+      const pr00 = project(p00);
+      const pr10 = project(p10);
+      const pr11 = project(p11);
+      const pr01 = project(p01);
+
+      // Normal for shading
+      const ex = p10[0]-p00[0], ey = p10[1]-p00[1], ez = p10[2]-p00[2];
+      const fx = p01[0]-p00[0], fy = p01[1]-p00[1], fz = p01[2]-p00[2];
+      const nx = ey*fz - ez*fy, ny = ez*fx - ex*fz, nz = ex*fy - ey*fx;
+      const nl = Math.sqrt(nx*nx+ny*ny+nz*nz) || 1;
+      const light = [0.5, 0.8, 0.6];
+      const dot = Math.max(0, (nx*light[0]+ny*light[1]+nz*light[2]) / nl);
+
+      const avgZ = (pr00[2]+pr10[2]+pr11[2]+pr01[2]) / 4;
+      const hue = (i / Nu * 280 + j / Nv * 60) % 360;
+
+      quads.push({ pts: [pr00, pr10, pr11, pr01], avgZ, dot, hue, i, j });
+    }
+  }
+
+  if (mode === 'shading') {
+    quads.sort((a, b) => b.avgZ - a.avgZ);
+    for (const q of quads) {
+      const [a, b, c, d] = q.pts;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
+      ctx.lineTo(c[0], c[1]);
+      ctx.lineTo(d[0], d[1]);
+      ctx.closePath();
+      const bright = 0.2 + q.dot * 0.8;
+      ctx.fillStyle = `hsla(${q.hue}, 80%, ${Math.round(bright*55)}%, 0.9)`;
+      ctx.fill();
+    }
+  } else {
+    // Wireframe
+    ctx.lineWidth = 0.7;
+    for (const q of quads) {
+      const [a, b, c, d] = q.pts;
+      const alpha = Math.max(0.1, Math.min(0.9, (q.dot * 0.7 + 0.3)));
+      ctx.strokeStyle = `hsla(${q.hue}, 90%, 65%, ${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
+      ctx.lineTo(c[0], c[1]);
+      ctx.lineTo(d[0], d[1]);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+}
+
+function loop() {
+  if (!dragging) rotY += speed * 0.008;
+  draw();
+  animId = requestAnimationFrame(loop);
+}
+
+loop();
+
+// Keyboard
+document.addEventListener('keydown', e => {
+  if (e.key === 'm') setSurface('mobius');
+  if (e.key === 't') setSurface('torus');
+  if (e.key === 'k') setSurface('klein');
+  if (e.key === 'w') toggleMode();
+});
+</script>
+</body>
+</html>
